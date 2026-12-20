@@ -27,6 +27,7 @@ New features:
 * Fix time encoding during a leap second if using `chrono`.
 * Create directory entry with `VOLUME_ID` attribute when formatting if volume label was set in `FormatVolumeOptions`.
 * Fix creating directory entries when `lfn` feature is enabled and `alloc` feature is disabled
+* Fix overflow in `FileSystem::new` if the size of the FATs in the boot sector is too large
 * Fix `format_volume` function panicking in debug build for FAT12 volumes with size below 1 MB
 * Add `FormatVolumeOptions::hidden_sectors` to format a volume that starts after the first sector of a disk, such as
   a partition, for the BIOS boot code that reads it.

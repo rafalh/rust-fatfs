@@ -251,8 +251,8 @@ impl BiosParameterBlock {
             return Err(Error::CorruptedFileSystem);
         }
         let total_sectors = self.total_sectors();
-        let first_data_sector = self.first_data_sector();
-        if total_sectors <= first_data_sector {
+        let first_data_sector = self.first_data_sector_64();
+        if u64::from(total_sectors) <= first_data_sector {
             error!(
                 "Invalid total_sectors value in BPB: expected value > {} but got {}",
                 first_data_sector, total_sectors
@@ -368,6 +368,14 @@ impl BiosParameterBlock {
         u32::from(self.fats) * self.sectors_per_fat()
     }
 
+    /// Same as `first_data_sector`, for a BPB that isn't validated yet (cannot overflow)
+    fn first_data_sector_64(&self) -> u64 {
+        u64::from(self.reserved_sectors)
+            + u64::from(self.fats) * u64::from(self.sectors_per_fat())
+            + u64::from(self.root_dir_sectors())
+    }
+
+    // Note: `validate` checks that it is lower than the total number of sectors so it should not overflow
     pub(crate) fn first_data_sector(&self) -> u32 {
         let root_dir_sectors = self.root_dir_sectors();
         let fat_sectors = self.sectors_per_all_fats();
