@@ -577,9 +577,22 @@ impl FatTrait for Fat32 {
     }
 }
 
+/// Checks that a cluster number read from the disk belongs to the volume.
+///
+/// Other numbers would overflow when converted to a sector or to an offset in the FAT.
+pub(crate) fn check_cluster<E: IoError>(cluster: u32, total_clusters: u32) -> Result<(), Error<E>> {
+    if cluster < RESERVED_FAT_ENTRIES || cluster - RESERVED_FAT_ENTRIES >= total_clusters {
+        error!("invalid cluster number: {}", cluster);
+        return Err(Error::CorruptedFileSystem);
+    }
+    Ok(())
+}
+
 pub(crate) struct ClusterIterator<B, E, S = B> {
     fat: B,
     fat_type: FatType,
+    // Number of clusters in the volume
+    total_clusters: u32,
     cluster: Option<u32>,
     err: bool,
     // phantom is needed to add type bounds on the storage type
@@ -594,15 +607,25 @@ where
     S: Read + Write + Seek,
     Error<E>: From<S::Error>,
 {
-    pub(crate) fn new(fat: B, fat_type: FatType, cluster: u32) -> Self {
+    pub(crate) fn new(fat: B, fat_type: FatType, total_clusters: u32, cluster: u32) -> Self {
         Self {
             fat,
             fat_type,
+            total_clusters,
             cluster: Some(cluster),
             err: false,
             phantom_s: PhantomData,
             phantom_e: PhantomData,
         }
+    }
+
+    fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, Error<E>> {
+        check_cluster(cluster, self.total_clusters)?;
+        let next_cluster = get_next_cluster(self.fat.borrow_mut(), self.fat_type, cluster)?;
+        if let Some(n) = next_cluster {
+            check_cluster(n, self.total_clusters)?;
+        }
+        Ok(next_cluster)
     }
 
     pub(crate) fn truncate(&mut self) -> Result<u32, Error<E>> {
@@ -643,7 +666,7 @@ where
             return None;
         }
         if let Some(current_cluster) = self.cluster {
-            self.cluster = match get_next_cluster(self.fat.borrow_mut(), self.fat_type, current_cluster) {
+            self.cluster = match self.next_cluster(current_cluster) {
                 Ok(next_cluster) => next_cluster,
                 Err(err) => {
                     self.err = true;
@@ -697,7 +720,7 @@ mod tests {
         assert_eq!(count_free_clusters(&mut cur, fat_type, 0x1E).ok(), Some(3));
         // test reading from iterator
         {
-            let iter = ClusterIterator::<&mut S, S::Error, S>::new(&mut cur, fat_type, 0x9);
+            let iter = ClusterIterator::<&mut S, S::Error, S>::new(&mut cur, fat_type, 0x1E, 0x9);
             let actual_cluster_numbers = iter.map(Result::ok).collect::<Vec<_>>();
             let expected_cluster_numbers = [0xA_u32, 0x14_u32, 0x15_u32, 0x16_u32, 0x19_u32, 0x1A_u32]
                 .iter()
@@ -708,7 +731,7 @@ mod tests {
         }
         // test truncating a chain
         {
-            let mut iter = ClusterIterator::<&mut S, S::Error, S>::new(&mut cur, fat_type, 0x9);
+            let mut iter = ClusterIterator::<&mut S, S::Error, S>::new(&mut cur, fat_type, 0x1E, 0x9);
             assert_eq!(iter.nth(3).map(Result::ok), Some(Some(0x16)));
             assert!(iter.truncate().is_ok());
         }
@@ -717,7 +740,7 @@ mod tests {
         assert_eq!(read_fat(&mut cur, fat_type, 0x1A).ok(), Some(FatValue::Free));
         // test freeing a chain
         {
-            let mut iter = ClusterIterator::<&mut S, S::Error, S>::new(&mut cur, fat_type, 0x9);
+            let mut iter = ClusterIterator::<&mut S, S::Error, S>::new(&mut cur, fat_type, 0x1E, 0x9);
             assert!(iter.free().is_ok());
         }
         assert_eq!(read_fat(&mut cur, fat_type, 0x9).ok(), Some(FatValue::Free));
@@ -806,7 +829,7 @@ mod tests {
                 failed: false,
             })
         };
-        assert!(Iter::new(&mut storage(), FatType::Fat16, 2).free().is_err());
-        assert!(Iter::new(&mut storage(), FatType::Fat16, 2).truncate().is_err());
+        assert!(Iter::new(&mut storage(), FatType::Fat16, 2, 2).free().is_err());
+        assert!(Iter::new(&mut storage(), FatType::Fat16, 2, 2).truncate().is_err());
     }
 }
