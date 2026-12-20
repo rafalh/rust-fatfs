@@ -808,7 +808,8 @@ fn validate_long_name<E: IoError>(name: &str) -> Result<(), Error<E>> {
     for c in name.chars() {
         match c {
             'a'..='z' | 'A'..='Z' | '0'..='9'
-            | '\u{80}'..='\u{FFFF}'
+            // 0xFFFF pads the last LFN entry: it would be removed from the end of the name when read
+            | '\u{80}'..='\u{FFFE}'
             | '$' | '%' | '\'' | '-' | '_' | '@' | '~' | '`' | '!' | '(' | ')' | '{' | '}' | '.' | ' ' | '+' | ','
             | ';' | '=' | '[' | ']' | '^' | '#' | '&' => {},
             _ => return Err(Error::UnsupportedFileNameCharacter),
