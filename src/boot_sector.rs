@@ -205,6 +205,14 @@ impl BiosParameterBlock {
                 self.fats
             );
         }
+        if self.active_fat() >= u16::from(self.fats) {
+            error!(
+                "invalid active FAT in BPB: expected value < {} but got {}",
+                self.fats,
+                self.active_fat()
+            );
+            return Err(Error::CorruptedFileSystem);
+        }
         Ok(())
     }
 
