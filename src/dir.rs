@@ -101,6 +101,28 @@ fn split_path(path: &str) -> (&str, Option<&str>) {
     })
 }
 
+/// A directory being traversed while resolving a path, linked to the ones it was reached through.
+///
+/// Used to detect directories containing themselves on corrupted volumes.
+#[derive(Clone, Copy)]
+struct DirChain<'c> {
+    first_cluster: Option<u32>,
+    parent: Option<&'c DirChain<'c>>,
+}
+
+impl DirChain<'_> {
+    fn contains(&self, first_cluster: Option<u32>) -> bool {
+        let mut current = Some(self);
+        while let Some(dir) = current {
+            if dir.first_cluster == first_cluster {
+                return true;
+            }
+            current = dir.parent;
+        }
+        false
+    }
+}
+
 enum DirEntryOrShortName<'a, IO: ReadWriteSeek, TP, OCC> {
     DirEntry(DirEntry<'a, IO, TP, OCC>),
     ShortName([u8; SFN_SIZE]),
@@ -206,15 +228,55 @@ impl<'a, IO: ReadWriteSeek, TP: TimeProvider, OCC: OemCpConverter> Dir<'a, IO, T
     ///
     /// * `Error::NotFound` will be returned if `path` does not point to any existing directory entry.
     /// * `Error::InvalidInput` will be returned if `path` points to a file that is not a directory.
+    /// * `Error::CorruptedFileSystem` will be returned if a directory of `path` contains itself.
     /// * `Error::Io` will be returned if the underlying storage object returned an I/O error.
     pub fn open_dir(&self, path: &str) -> Result<Self, Error<IO::Error>> {
+        self.open_dir_in_chain(path, &self.chain())
+    }
+
+    fn open_dir_in_chain(&self, path: &str, chain: &DirChain<'_>) -> Result<Self, Error<IO::Error>> {
         trace!("Dir::open_dir {}", path);
         let (name, rest_opt) = split_path(path);
-        let e = self.find_entry(name, Some(true), None)?;
+        let (dir, chain) = self.enter_dir(name, chain)?;
         match rest_opt {
-            Some(rest) => e.to_dir().open_dir(rest),
-            None => Ok(e.to_dir()),
+            Some(rest) => dir.open_dir_in_chain(rest, &chain),
+            None => Ok(dir),
         }
+    }
+
+    fn chain(&self) -> DirChain<'static> {
+        DirChain {
+            first_cluster: self.stream.first_cluster(),
+            parent: None,
+        }
+    }
+
+    /// Opens the directory `name` of `self`, the last directory of `chain`.
+    ///
+    /// Fails if it is the root directory or already in `chain`: the directory tree would be infinite.
+    fn enter_dir<'c>(&self, name: &str, chain: &'c DirChain<'c>) -> Result<(Self, DirChain<'c>), Error<IO::Error>> {
+        let e = self.find_entry(name, Some(true), None)?;
+        let first_cluster = e.first_cluster();
+        let new_chain = match name {
+            "." => *chain,
+            ".." => chain.parent.copied().unwrap_or(DirChain {
+                first_cluster,
+                parent: None,
+            }),
+            _ => {
+                // No cluster means the root directory, which is only valid for ".."
+                let is_root = first_cluster.is_none() || first_cluster == self.fs.root_dir().stream.first_cluster();
+                if is_root || chain.contains(first_cluster) {
+                    error!("Directory loop");
+                    return Err(Error::CorruptedFileSystem);
+                }
+                DirChain {
+                    first_cluster,
+                    parent: Some(chain),
+                }
+            }
+        };
+        Ok((e.to_dir(), new_chain))
     }
 
     /// Opens existing file.
@@ -227,14 +289,19 @@ impl<'a, IO: ReadWriteSeek, TP: TimeProvider, OCC: OemCpConverter> Dir<'a, IO, T
     ///
     /// * `Error::NotFound` will be returned if `path` points to a non-existing directory entry.
     /// * `Error::InvalidInput` will be returned if `path` points to a file that is a directory.
+    /// * `Error::CorruptedFileSystem` will be returned if a directory of `path` contains itself.
     /// * `Error::Io` will be returned if the underlying storage object returned an I/O error.
     pub fn open_file(&self, path: &str) -> Result<File<'a, IO, TP, OCC>, Error<IO::Error>> {
+        self.open_file_in_chain(path, &self.chain())
+    }
+
+    fn open_file_in_chain(&self, path: &str, chain: &DirChain<'_>) -> Result<File<'a, IO, TP, OCC>, Error<IO::Error>> {
         trace!("Dir::open_file {}", path);
         // traverse path
         let (name, rest_opt) = split_path(path);
         if let Some(rest) = rest_opt {
-            let e = self.find_entry(name, Some(true), None)?;
-            return e.to_dir().open_file(rest);
+            let (dir, chain) = self.enter_dir(name, chain)?;
+            return dir.open_file_in_chain(rest, &chain);
         }
         // convert entry to a file
         let e = self.find_entry(name, Some(false), None)?;

@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
-use fatfs::{FileSystem, FsOptions};
+use fatfs::{Error, FileSystem, FsOptions};
 
 const FAT32_IMG: &str = "resources/fat32.img";
 
@@ -95,5 +95,83 @@ fn test_invalid_next_cluster() {
         let mut img = std::fs::read(FAT32_IMG).unwrap();
         set_short_txt_next_cluster(&mut img, next);
         check_short_txt_fails(img);
+    }
+}
+
+const FAT_IMAGES: [&str; 3] = ["resources/fat12.img", "resources/fat16.img", FAT32_IMG];
+
+/// Position of the entry of a directory, from its padded short name
+fn dir_entry_pos(img: &[u8], short_name: &[u8; 11]) -> usize {
+    img.chunks(32)
+        .position(|entry| entry.starts_with(short_name) && entry[11] == 0x10)
+        .unwrap()
+        * 32
+}
+
+fn first_cluster(img: &[u8], entry: usize) -> u16 {
+    u16::from_le_bytes([img[entry + 26], img[entry + 27]])
+}
+
+/// Make `very/long` start at `cluster`: opening it, or anything in it, must fail
+fn check_very_long_fails(mut img: Vec<u8>, cluster: u16) {
+    let entry = dir_entry_pos(&img, b"LONG       ");
+    img[entry + 26..entry + 28].copy_from_slice(&cluster.to_le_bytes());
+    let fs = FileSystem::new(Cursor::new(img), FsOptions::new()).unwrap();
+    let root_dir = fs.root_dir();
+    // Still listed
+    let very = root_dir.open_dir("very").unwrap();
+    assert!(very.iter().any(|e| e.unwrap().file_name() == "long"));
+    for path in ["very/long", "very/long/long", "very/long/very", "very/../very/long"] {
+        assert!(
+            matches!(root_dir.open_dir(path), Err(Error::CorruptedFileSystem)),
+            "{path}"
+        );
+    }
+    for path in ["very/long/short.txt", "very/long/long/test.txt"] {
+        assert!(
+            matches!(root_dir.open_file(path), Err(Error::CorruptedFileSystem)),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn test_dir_loop_to_root() {
+    for path in FAT_IMAGES {
+        // 0 is the root directory, only valid in ".." entries
+        check_very_long_fails(std::fs::read(path).unwrap(), 0);
+    }
+    // FAT32 root directory has a cluster number too
+    let img = std::fs::read(FAT32_IMG).unwrap();
+    let root_cluster = u16::from_le_bytes([img[0x2C], img[0x2D]]);
+    check_very_long_fails(img, root_cluster);
+}
+
+#[test]
+fn test_dir_loop_to_parent() {
+    for path in FAT_IMAGES {
+        let img = std::fs::read(path).unwrap();
+        let very = first_cluster(&img, dir_entry_pos(&img, b"VERY       "));
+        check_very_long_fails(img, very);
+    }
+}
+
+#[test]
+fn test_dot_entries_are_not_loops() {
+    for path in FAT_IMAGES {
+        let img = std::fs::read(path).unwrap();
+        let fs = FileSystem::new(Cursor::new(img), FsOptions::new()).unwrap();
+        let root_dir = fs.root_dir();
+        for dir in ["very/..", "very/../very/long", "very/long/../long", "very/./long/."] {
+            assert!(root_dir.open_dir(dir).is_ok(), "{dir}");
+        }
+        let long = root_dir.open_dir("very/long").unwrap();
+        for file in [
+            "path/test.txt",
+            "../long/path/test.txt",
+            "../../very/long/path/test.txt",
+        ] {
+            assert!(long.open_file(file).is_ok(), "{file}");
+        }
     }
 }
