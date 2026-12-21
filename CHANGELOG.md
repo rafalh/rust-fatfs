@@ -35,6 +35,8 @@ New features:
 * Add `File::attributes` and `File::set_attributes` to read and change the read-only, hidden, system and archive
   attributes of a file.
 * Fix index out of range panic when reading 248+ characters long file names with `alloc` feature disabled
+* Fix `Dir::rename` losing the file or directory if it is interrupted (e.g. by a power loss): write the new entry
+  before freeing the old one.
 * Remove `byteorder` dependency.
 * Bump up minimal Rust compiler version to 1.71.0.
 * Build the crate using the 2021 edition.
