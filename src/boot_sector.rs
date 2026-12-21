@@ -205,6 +205,14 @@ impl BiosParameterBlock {
                 self.fats
             );
         }
+        if self.active_fat() >= u16::from(self.fats) {
+            error!(
+                "invalid active FAT in BPB: expected value < {} but got {}",
+                self.fats,
+                self.active_fat()
+            );
+            return Err(Error::CorruptedFileSystem);
+        }
         Ok(())
     }
 
@@ -251,8 +259,8 @@ impl BiosParameterBlock {
             return Err(Error::CorruptedFileSystem);
         }
         let total_sectors = self.total_sectors();
-        let first_data_sector = self.first_data_sector();
-        if total_sectors <= first_data_sector {
+        let first_data_sector = self.first_data_sector_64();
+        if u64::from(total_sectors) <= first_data_sector {
             error!(
                 "Invalid total_sectors value in BPB: expected value > {} but got {}",
                 first_data_sector, total_sectors
@@ -288,9 +296,9 @@ impl BiosParameterBlock {
         }
 
         let bits_per_fat_entry = fat_type.bits_per_fat_entry();
-        let total_fat_entries = self.sectors_per_fat() * u32::from(self.bytes_per_sector) * 8 / bits_per_fat_entry;
-        let usable_fat_entries = total_fat_entries - RESERVED_FAT_ENTRIES;
-        if usable_fat_entries < total_clusters {
+        let total_fat_entries = self.bytes_from_sectors(self.sectors_per_fat()) * 8 / u64::from(bits_per_fat_entry);
+        let usable_fat_entries = total_fat_entries - u64::from(RESERVED_FAT_ENTRIES);
+        if usable_fat_entries < u64::from(total_clusters) {
             warn!(
                 "FAT is too small (allows allocation of {} clusters) compared to the total number of clusters ({})",
                 usable_fat_entries, total_clusters
@@ -368,6 +376,14 @@ impl BiosParameterBlock {
         u32::from(self.fats) * self.sectors_per_fat()
     }
 
+    /// Same as `first_data_sector`, for a BPB that isn't validated yet (cannot overflow)
+    fn first_data_sector_64(&self) -> u64 {
+        u64::from(self.reserved_sectors)
+            + u64::from(self.fats) * u64::from(self.sectors_per_fat())
+            + u64::from(self.root_dir_sectors())
+    }
+
+    // Note: `validate` checks that it is lower than the total number of sectors so it should not overflow
     pub(crate) fn first_data_sector(&self) -> u32 {
         let root_dir_sectors = self.root_dir_sectors();
         let fat_sectors = self.sectors_per_all_fats();

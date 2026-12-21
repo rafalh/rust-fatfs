@@ -99,7 +99,7 @@ impl<'a, IO: ReadWriteSeek, TP, OCC> File<'a, IO, TP, OCC> {
         };
 
         Some(
-            core::iter::once(Ok(first))
+            core::iter::once(fs.check_cluster(first).map(|()| first))
                 .chain(fs.cluster_iter(first))
                 .map(move |cluster_err| match cluster_err {
                     Ok(cluster) => {
@@ -307,6 +307,7 @@ impl<IO: ReadWriteSeek, TP: TimeProvider, OCC> Read for File<'_, IO, TP, OCC> {
         if read_size == 0 {
             return Ok(0);
         }
+        self.fs.check_cluster(current_cluster)?;
         trace!("read {} bytes in cluster {}", read_size, current_cluster);
         let offset_in_fs = self.fs.offset_from_cluster(current_cluster) + u64::from(offset_in_cluster);
         let read_bytes = {
@@ -386,6 +387,7 @@ impl<IO: ReadWriteSeek, TP: TimeProvider, OCC> Write for File<'_, IO, TP, OCC> {
                 None => panic!("Offset inside cluster but no cluster allocated"),
             }
         };
+        self.fs.check_cluster(current_cluster)?;
         trace!("write {} bytes in cluster {}", write_size, current_cluster);
         let offset_in_fs = self.fs.offset_from_cluster(current_cluster) + u64::from(offset_in_cluster);
         let written_bytes = {
@@ -466,6 +468,7 @@ impl<IO: ReadWriteSeek, TP, OCC> Seek for File<'_, IO, TP, OCC> {
             // Note: new_offset_in_clusters cannot be 0 here because new_offset is not 0
             debug_assert!(new_offset_in_clusters > 0);
             let clusters_to_skip = new_offset_in_clusters - 1;
+            self.fs.check_cluster(first_cluster)?;
             let mut cluster = first_cluster;
             let mut iter = self.fs.cluster_iter(first_cluster);
             for i in 0..clusters_to_skip {
