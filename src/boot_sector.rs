@@ -670,7 +670,13 @@ fn determine_fs_layout<E: IoError>(options: &FormatVolumeOptions, total_sectors:
         determine_bytes_per_cluster(total_bytes, options.bytes_per_sector, options.fat_type)
     });
 
-    let sectors_per_cluster_32 = bytes_per_cluster / u32::from(options.bytes_per_sector);
+    let bytes_per_sector = u32::from(options.bytes_per_sector);
+    if bytes_per_cluster < bytes_per_sector {
+        // A cluster cannot be smaller than a sector, otherwise the number of sectors per cluster is zero
+        error!("Cluster size is smaller than the sector size, please try a different value");
+        return Err(Error::InvalidInput);
+    }
+    let sectors_per_cluster_32 = bytes_per_cluster / bytes_per_sector;
     let Ok(sectors_per_cluster) = sectors_per_cluster_32.try_into() else {
         error!("Too many sectors per cluster, please try a different volume size");
         return Err(Error::InvalidInput);

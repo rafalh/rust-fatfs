@@ -195,6 +195,17 @@ fn test_format_reserved_sectors() {
 }
 
 #[test]
+fn test_format_bytes_per_cluster_smaller_than_sector() {
+    init_logger();
+    let storage = std::io::Cursor::new(vec![0_u8; 8 * MB as usize]);
+    let mut stream = fatfs::StdIoWrapper::from(storage);
+    let opts = fatfs::FormatVolumeOptions::new()
+        .bytes_per_sector(4096)
+        .bytes_per_cluster(512);
+    assert!(fatfs::format_volume(&mut stream, opts).is_err());
+}
+
+#[test]
 fn test_format_too_few_reserved_sectors() {
     init_logger();
     let storage = std::io::Cursor::new(vec![0_u8; 64 * MB as usize]);
