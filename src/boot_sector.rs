@@ -288,9 +288,10 @@ impl BiosParameterBlock {
         }
 
         let bits_per_fat_entry = fat_type.bits_per_fat_entry();
-        let total_fat_entries = self.sectors_per_fat() * u32::from(self.bytes_per_sector) * 8 / bits_per_fat_entry;
-        let usable_fat_entries = total_fat_entries - RESERVED_FAT_ENTRIES;
-        if usable_fat_entries < total_clusters {
+        let total_fat_entries =
+            u64::from(self.sectors_per_fat()) * u64::from(self.bytes_per_sector) * 8 / u64::from(bits_per_fat_entry);
+        let usable_fat_entries = total_fat_entries.saturating_sub(u64::from(RESERVED_FAT_ENTRIES));
+        if usable_fat_entries < u64::from(total_clusters) {
             warn!(
                 "FAT is too small (allows allocation of {} clusters) compared to the total number of clusters ({})",
                 usable_fat_entries, total_clusters
